@@ -1,0 +1,9 @@
+{
+  "_说明": "把下面任意一段合并进你的 MCP 客户端配置（ClawChat / Claude Desktop / Cline 等）",
+  "mcpServers": {
+    "xmu-course": {
+      "type": "http",
+      "url": "http://127.0.0.1:39271/mcp"
+    }
+  }
+}

@@ -1188,6 +1188,7 @@ function renderSettings() {
       </div>
     </div>
     <div class="note">凭据使用 AES-256-GCM 仅加密存储于本机用户目录，绝不上传任何第三方服务器；在机房或公共电脑上使用后请点击「退出账号」。</div>
+
   </div>`;
 
   const lastLog = (D().syncLog || [])[0];
@@ -1281,6 +1282,7 @@ function renderSettings() {
       </div>
     </div>
     <div class="note">非官方学习辅助工具（遵循不可商用协议 Non-Commercial License，严禁倒卖或商业捆绑），与厦门大学及数字化教学平台官方无任何隶属或授权关系。仅供本人账号本地同步课程与待办使用。</div>
+
   </div>`;
 
   return `<div class="settings-grid">${appearance}${account}${sync}${downloads}${mcp}${data}</div>`;

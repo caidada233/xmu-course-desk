@@ -9,3 +9,5 @@ release/
 Thumbs.db
 .env
 .env.*
+tools/
+*.bak
