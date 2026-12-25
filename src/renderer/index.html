@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob: file: xmu-media: https: http:; frame-src 'self' file: blob: xmu-media:; object-src 'self' file: blob:; style-src 'self' 'unsafe-inline'; script-src 'self';" />
+  <title>厦大课程助手</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="drag-zone"></div>
+
+      <div class="brand">
+        <div class="brand-mark">厦</div>
+        <div class="brand-text">
+          <strong>厦大课程助手</strong>
+          <span id="brandUser">未登录</span>
+        </div>
+      </div>
+
+      <nav class="nav" id="nav">
+        <div class="nav-label">工作台</div>
+        <button class="nav-item active" data-page="home">
+          <svg viewBox="0 0 20 20"><path d="M3 9.2 10 3.5l7 5.7V16a1 1 0 0 1-1 1h-4v-4.5H8V17H4a1 1 0 0 1-1-1V9.2Z" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/></svg>
+          <span>总览主页</span>
+        </button>
+
+        <div class="nav-label">课程与任务</div>
+        <button class="nav-item" data-page="courses">
+          <svg viewBox="0 0 20 20"><path d="M3 5.5 10 3l7 2.5v9L10 17l-7-2.5v-9Z" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/><path d="M3 5.5 10 8l7-2.5M10 8v9" fill="none" stroke="currentColor" stroke-width="1.65"/></svg>
+          <span>我的课程</span>
+          <em class="badge ghost" id="badgeCourses">0</em>
+        </button>
+        <button class="nav-item" data-page="assignments">
+          <svg viewBox="0 0 20 20"><rect x="3.5" y="3" width="13" height="14" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.65"/><path d="M7 7.5h6M7 10.5h6M7 13.5h3.5" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/></svg>
+          <span>作业与题库</span>
+          <em class="badge" id="badgeAssignments">0</em>
+        </button>
+        <button class="nav-item" data-page="materials">
+          <svg viewBox="0 0 20 20"><path d="M3.5 5.2c0-1 .7-1.7 1.6-1.7h3.3l1.5 1.8h5c.9 0 1.6.7 1.6 1.7v7.8c0 .9-.7 1.6-1.6 1.6H5.1c-.9 0-1.6-.7-1.6-1.6V5.2Z" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/></svg>
+          <span>课件资料</span>
+          <em class="badge ghost" id="badgeMaterials">0</em>
+        </button>
+
+        <div class="nav-label">动态与系统</div>
+        <button class="nav-item" data-page="inbox">
+          <svg viewBox="0 0 20 20"><path d="M3 6.2C3 5 3.9 4 5.1 4h9.8c1.2 0 2.1 1 2.1 2.2v7.6c0 1.2-.9 2.2-2.1 2.2H5.1C3.9 16 3 15 3 13.8V6.2Z" fill="none" stroke="currentColor" stroke-width="1.65"/><path d="m3.6 6 5.4 4.2c.6.5 1.4.5 2 0L16.4 6" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/></svg>
+          <span>平台通知</span>
+          <em class="badge" id="badgeInbox">0</em>
+        </button>
+        <button class="nav-item" data-page="settings">
+          <svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="2.6" fill="none" stroke="currentColor" stroke-width="1.65"/><path d="M10 3v1.6M10 15.4V17M3 10h1.6M15.4 10H17M5 5l1.1 1.1M13.9 13.9 15 15M15 5l-1.1 1.1M6.1 13.9 5 15" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/></svg>
+          <span>偏好设置</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-foot">
+        <div class="sync-card">
+          <div class="sync-line">
+            <span class="dot" id="syncDot"></span>
+            <span id="syncText">尚未同步</span>
+          </div>
+          <div class="sync-actions">
+            <button class="btn primary block" id="btnSync" title="增量极速同步 (Ctrl+R)">
+              <svg class="spin-icon" id="syncIcon" viewBox="0 0 16 16"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7M13.5 2.8v2.4h-2.4" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <span id="btnSyncLabel">立即同步</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <!-- 顶部 42px 原生窗口标题拖拽栏（右侧预留 Windows 窗口控制按钮区） -->
+      <div class="window-strip">
+        <div class="window-strip-left" id="topBreadcrumb">厦门大学数字化教学平台 · 本地工作台</div>
+        <div class="window-strip-right">
+          <button class="theme-pill" id="btnThemeToggle" title="切换浅色 / 深色主题">
+            <span class="theme-icon" id="themeIcon"></span>
+            <span id="themeLabel">浅色</span>
+          </button>
+          <button class="strip-btn" id="btnOpenDlQueue" title="查看下载队列">
+            <svg viewBox="0 0 16 16"><path d="M8 2.5v7.2m0 0L5.3 7m2.7 2.7L10.7 7M3 12.5h10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span id="stripDlBadge">下载</span>
+          </button>
+          <button class="strip-btn" id="btnOpenPlatform" title="在内置窗口打开教学平台">
+            <svg viewBox="0 0 16 16"><path d="M6 3H3.6A1.6 1.6 0 0 0 2 4.6v7.8A1.6 1.6 0 0 0 3.6 14h7.8A1.6 1.6 0 0 0 13 12.4V10" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M9 2h5v5M14 2 7.5 8.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+            <span>教学平台</span>
+          </button>
+        </div>
+      </div>
+
+      <header class="topbar">
+        <div class="titles">
+          <h1 id="pageTitle">总览主页</h1>
+          <p id="pageSub">今天要做什么，一眼看清</p>
+        </div>
+        <div class="topbar-actions">
+          <div class="search">
+            <svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="m10.2 10.2 3 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+            <input id="searchInput" type="text" placeholder="搜索课程、作业、章节或文件名…" />
+            <button class="search-clear" id="btnSearchClear" hidden title="清空搜索">×</button>
+          </div>
+        </div>
+      </header>
+
+      <div class="content" id="content"></div>
+    </main>
+  </div>
+
+  <!-- 宽幅右侧阅读器抽屉 / 居中对话框容器 -->
+  <div class="overlay" id="overlay" hidden>
+    <div class="sheet" id="modal" role="dialog" aria-modal="true"></div>
+  </div>
+
+  <!-- 高清题图缩放灯箱 -->
+  <div class="lightbox" id="lightbox" hidden>
+    <div class="lightbox-bar">
+      <span id="lightboxTitle">题图预览（滚轮缩放 · 点击背景关闭）</span>
+      <div class="lightbox-actions">
+        <button class="btn sm" data-act="lb-zoom-out">－ 缩小</button>
+        <button class="btn sm" data-act="lb-zoom-reset">100%</button>
+        <button class="btn sm" data-act="lb-zoom-in">＋ 放大</button>
+        <button class="btn sm primary" data-act="lb-close">关闭 (Esc)</button>
+      </div>
+    </div>
+    <div class="lightbox-stage" id="lightboxStage">
+      <img id="lightboxImg" alt="题图" />
+    </div>
+  </div>
+
+  <!-- 下载任务管理器面板 -->
+  <div class="dl-dock" id="dlDock" hidden></div>
+
+  <div class="toast-wrap" id="toastWrap"></div>
+
+  <script src="math.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
