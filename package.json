@@ -1,7 +1,7 @@
 {
   "name": "xmu-course-desk",
   "productName": "厦大课程助手",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "description": "厦门大学数字化教学平台非官方桌面工作台：双主题 / LaTeX 公式与题图原题阅读器 / 合规课件批量归档 / 极速增量同步 / 本地 MCP 服务。",
   "main": "src/main/index.js",
   "repository": {
@@ -33,13 +33,16 @@
       "src/**/*",
       "mcp/**/*",
       "build/**/*",
-      "package.json"
+      "LICENSE",
+      "package.json",
+      "!src/**/*.bak/**"
     ],
     "win": {
       "icon": "build/icon.ico",
       "target": [
         "zip"
-      ]
+      ],
+      "artifactName": "XMU-Course-Desk-v${version}-win64-portable.${ext}"
     }
   },
   "devDependencies": {
