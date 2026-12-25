@@ -1280,7 +1280,7 @@ function renderSettings() {
         <button class="btn sm danger" data-act="clear-data">清空本地缓存</button>
       </div>
     </div>
-    <div class="note">非官方开源学习辅助工具（MIT License），与厦门大学及数字化教学平台官方无任何隶属或授权关系。仅供本人账号本地同步课程与待办使用。</div>
+    <div class="note">非官方学习辅助工具（遵循不可商用协议 Non-Commercial License，严禁倒卖或商业捆绑），与厦门大学及数字化教学平台官方无任何隶属或授权关系。仅供本人账号本地同步课程与待办使用。</div>
   </div>`;
 
   return `<div class="settings-grid">${appearance}${account}${sync}${downloads}${mcp}${data}</div>`;

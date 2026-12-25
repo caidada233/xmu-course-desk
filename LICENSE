@@ -1,21 +1,21 @@
-MIT License
+XMU Course Desk 非商业使用许可协议 (Non-Commercial License)
 
-Copyright (c) 2026 caidada233
+版权所有 (c) 2026 caidada233。保留所有权利。
+Copyright (c) 2026 caidada233. All rights reserved.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+1. 授权范围（Permitted Non-Commercial Use）
+在遵守本协议各项条款的前提下，特此免费授予任何个人出于【个人学习、学术交流及校园非营利】目的获取、运行、阅读、修改及免费分享本软件及其源代码的权利，但所有副本或衍生作品中必须完整保留本版权声明、本许可协议及项目中的非官方免责声明。
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+2. 严禁商业用途（Strict Prohibition of Commercial Use）
+未经版权所有人（caidada233）事先书面授权，严禁将本软件、源代码、编译打包产物或其任何修改衍生版本用于任何商业或营利目的，禁止行为包括但不限于：
+  (a) 在任何电商、二手或社交平台（如淘宝、闲鱼、拼多多、小红书、微信等）直接或变相售卖本软件、安装包、源码或激活服务；
+  (b) 以“付费代安装”“付费进群下载”“关注公众号付费解锁/裂变引流变现”等方式利用本软件牟利；
+  (c) 将本软件或其核心模块集成、打包进任何收费软件、商业网站、会员订阅服务或广告变现产品中；
+  (d) 抹除原作者署名后冒充原创进行商业宣传或引流。
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+3. 免责声明（Disclaimer of Warranty）
+本软件按“原样（AS IS）”提供，不附带任何明示或默示的担保（包括但不限于适销性、特定用途适用性及不侵权担保）。在任何情况下，作者均不对因使用或无法使用本软件所产生的任何直接、间接或附带损失承担责任。
+
+---
+Summary in English:
+You may freely use, inspect, modify, and share this software strictly for personal, educational, and non-commercial purposes, provided that this notice and attribution are preserved. Any commercial sale, paid redistribution, ad/membership monetization bundling, or paid installation service using this software or derivative works is strictly prohibited without prior written permission from the author. Provided "AS IS" without warranty of any kind.

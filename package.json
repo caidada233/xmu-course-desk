@@ -24,7 +24,7 @@
     "dist:win": "electron-builder --win zip nsis --x64"
   },
   "author": "caidada233",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "build": {
     "appId": "org.xmucoursedesk.app",
     "productName": "厦大课程助手",
