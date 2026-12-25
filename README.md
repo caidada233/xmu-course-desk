@@ -6,6 +6,20 @@
 
 ---
 
+## 开箱即用下载（免安装便携版）
+
+无需安装 Node.js 或配置环境，普通同学可直接下载打包好的 Windows 64 位绿色便携版：
+
+- **最新版发布页**：[GitHub Releases (`v3.0.0`)](https://github.com/caidada233/xmu-course-desk/releases/latest)
+- **直接下载便携包 (`.zip`, 112.9 MB)**：[XMU-Course-Desk-v3.0.0-win64-portable.zip](https://github.com/caidada233/xmu-course-desk/releases/download/v3.0.0/XMU-Course-Desk-v3.0.0-win64-portable.zip)
+  - `SHA-256`：`7b7eaf889b7752b7d48721105c7b2de455154da067ebd4879971af8988bb13c0`
+- **使用方法**：
+  1. 下载并完整解压 `.zip` 压缩包（**请先解压到任意文件夹，不要直接在压缩包内双击运行**）；
+  2. 打开解压后的 `厦大课程助手-3.0.0-win64` 文件夹，双击 **`厦大课程助手.exe`** 即可启动；
+  3. *提示：开源个人软件未购买商业代码签名证书，首次启动若弹出 Windows SmartScreen 蓝色提示框，点击 **「更多信息」→「仍要运行」** 即可。*
+
+---
+
 ## 为什么做这个工具？（直击厦大教学平台 6 大日常痛点）
 
 | 痛点场景 | 原平台 (`course` / `lnt.xmu.edu.cn`) 体验 | 厦大课程助手 v3.0 的解法 |
