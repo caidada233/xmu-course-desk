@@ -187,6 +187,22 @@ function isFileDownloadable(f) {
   return f.allowDownload !== false;
 }
 
+function isAnswerFileUI(f) {
+  if (!f || f.type === 'page' || !f.uploadId) return false;
+  const txt = `${f.title || ''} ${f.chapter || ''}`;
+  if (/(答案|解答|解析|标答|参考答|参考解|\banswers?\b|\bsolutions?\b)/i.test(txt)) return true;
+  if (/参考/.test(txt) && !/(参考书|参考文献|参考教材|参考资料|参考阅读)/.test(txt)) return true;
+  return false;
+}
+
+function answerFilesOfCourse(courseId) {
+  return files().filter((f) => (!courseId || String(f.courseId) === String(courseId)) && isAnswerFileUI(f));
+}
+
+function archivedHwRec(todoId) {
+  return DLrec()[`hw:${todoId}`] || null;
+}
+
 /* ---------------- 下载状态与任务管理坞 ---------------- */
 const DLOPT = new Map();
 const keyOfFile = (id) => `file:${id}`;
@@ -719,6 +735,12 @@ function todoRow(t) {
   if (t.attachCount) badges.push(`<span class="tag blue" title="教师提供了 ${t.attachCount} 个附件/题单">附件 ${t.attachCount}</span>`);
   if (l.score != null) badges.push(`<span class="tag green">${esc(l.score)} 分</span>`);
 
+  const archived = archivedHwRec(t.id);
+  const dlBtn = archived
+    ? `<button class="btn xs ghost" data-act="open-path" data-path="${esc(archived.path || '')}" title="打开已整理的本地作业文件夹">✓ 已整理</button>
+       <button class="btn xs ghost" data-act="hw-dl-one" data-id="${esc(t.id)}" title="重新整理下载原题+附件+答案+提交">更新</button>`
+    : `<button class="btn xs soft" data-act="hw-dl-one" data-id="${esc(t.id)}" title="一键整理下载本题（原题HTML+题图+附件+匹配答案+我的提交）">↓ 下载</button>`;
+
   return `<div class="row" data-act="open-hw" data-id="${esc(t.id)}">
     <span class="dot-mark ${st === 'pending' ? 'blue' : st === 'missing' ? 'red' : 'green'}"></span>
     <div class="row-main">
@@ -727,6 +749,7 @@ function todoRow(t) {
     </div>
     <div class="row-right">
       ${badges.join('')}
+      ${dlBtn}
       <span class="tag ${meta.tag}">${meta.label}</span>
     </div>
   </div>`;
@@ -890,12 +913,10 @@ function renderAssignments() {
     .map((id) => ({ id, name: courseName(id) || '未知课程' }))
     .sort((a, b) => a.name.localeCompare(b.name, 'zh'));
 
-  // 统计当前列表下所有作业包含的教师题单/附件引用，支持跨作业一键批量下载
-  const allTeacherRefs = [];
-  for (const t of list) {
-    const n = Number(t.attachCount) || 0;
-    for (let i = 0; i < n; i += 1) allTeacherRefs.push({ kind: 'teacher', id: t.id, idx: i });
-  }
+  // 统计当前筛选范围内的作业 ID 及参考答案文件数
+  const visibleTodoIds = list.map((t) => String(t.id));
+  const scopeCourseIds = S.hwCourse ? [String(S.hwCourse)] : [];
+  const scopeAnswers = answerFilesOfCourse(S.hwCourse || '');
 
   const toolbar = `<div class="toolbar">
     <div class="segmented">
@@ -910,7 +931,8 @@ function renderAssignments() {
       <button class="${S.hwGroup === 'chapter' ? 'active' : ''}" data-act="hw-group" data-value="chapter">按章节</button>
     </div>
     <div class="spacer"></div>
-    ${allTeacherRefs.length ? `<button class="btn sm soft" data-act="dl-batch" data-refs="${esc(JSON.stringify(allTeacherRefs))}">↓ 批量下载题单附件 (${allTeacherRefs.length})</button>` : ''}
+    ${visibleTodoIds.length ? `<button class="btn sm primary" data-act="hw-dl-batch" data-ids="${esc(JSON.stringify(visibleTodoIds))}" title="按「作业整理/课程名/作业名」结构一键下载原题HTML、题图、题目附件、作业答案与我的提交">↓ 整理下载作业+答案 (${visibleTodoIds.length})</button>` : ''}
+    ${scopeAnswers.length ? `<button class="btn sm soft" data-act="hw-dl-answers" data-courses="${esc(JSON.stringify(scopeCourseIds))}" title="仅一键下载已发布的作业参考答案并按课程归档">↓ 仅下作业答案 (${scopeAnswers.length})</button>` : ''}
     <button class="btn sm ghost" data-act="hw-export">导出 CSV/JSON</button>
   </div>`;
 
@@ -932,10 +954,13 @@ function renderAssignments() {
       const missingN = items.filter((t) => hwState(t) === 'missing').length;
       const label = [pendingN ? `${pendingN} 待交` : '', missingN ? `${missingN} 逾期` : `共 ${items.length} 项`].filter(Boolean).join(' · ');
 
-      const courseRefs = [];
-      for (const t of items) {
-        for (let i = 0; i < (Number(t.attachCount) || 0); i += 1) courseRefs.push({ kind: 'teacher', id: t.id, idx: i });
-      }
+      const courseIdForGroup = String((items[0] && items[0].courseId) || '');
+      const courseTodoIds = items.map((t) => String(t.id));
+      const courseAnsList = courseIdForGroup ? answerFilesOfCourse(courseIdForGroup) : [];
+      const groupActions = `<span class="title-actions">
+        <button class="btn xs soft" data-act="hw-dl-batch" data-ids="${esc(JSON.stringify(courseTodoIds))}" title="按作业分目录整理下载本课全部作业、附件、答案与提交">↓ 整理下载本课 (${courseTodoIds.length})</button>
+        ${courseAnsList.length ? `<button class="btn xs ghost" data-act="hw-dl-answers" data-courses="${esc(JSON.stringify([courseIdForGroup]))}" title="一键下载本课全部作业参考答案">↓ 本课答案 (${courseAnsList.length})</button>` : ''}
+      </span>`;
 
       if (S.hwGroup === 'chapter') {
         const byCh = new Map();
@@ -950,12 +975,10 @@ function renderAssignments() {
               <div class="card pad-0"><div class="rows">${arr.map(todoRow).join('')}</div></div>`
           )
           .join('');
-        return `<div class="section-title">${esc(name)} <span class="muted">${label}</span></div>${inner}`;
+        return `<div class="section-title">${esc(name)} <span class="muted">${label}</span>${groupActions}</div>${inner}`;
       }
 
-      return `<div class="section-title">${esc(name)} <span class="muted">${label}</span>
-          ${courseRefs.length ? `<span class="title-actions"><button class="btn xs ghost" data-act="dl-batch" data-refs="${esc(JSON.stringify(courseRefs))}">↓ 下载本课作业附件 (${courseRefs.length})</button></span>` : ''}
-        </div>
+      return `<div class="section-title">${esc(name)} <span class="muted">${label}</span>${groupActions}</div>
         <div class="card pad-0"><div class="rows">${items.map(todoRow).join('')}</div></div>`;
     })
     .join('');
@@ -1188,7 +1211,6 @@ function renderSettings() {
       </div>
     </div>
     <div class="note">凭据使用 AES-256-GCM 仅加密存储于本机用户目录，绝不上传任何第三方服务器；在机房或公共电脑上使用后请点击「退出账号」。</div>
-
   </div>`;
 
   const lastLog = (D().syncLog || [])[0];
@@ -1282,7 +1304,6 @@ function renderSettings() {
       </div>
     </div>
     <div class="note">非官方学习辅助工具（遵循不可商用协议 Non-Commercial License，严禁倒卖或商业捆绑），与厦门大学及数字化教学平台官方无任何隶属或授权关系。仅供本人账号本地同步课程与待办使用。</div>
-
   </div>`;
 
   return `<div class="settings-grid">${appearance}${account}${sync}${downloads}${mcp}${data}</div>`;
@@ -1301,8 +1322,10 @@ async function openHomework(id) {
   const richDesc = window.XmuMath ? window.XmuMath.renderMathInHtml(detail.descriptionHtml || '') : (detail.descriptionHtml || '');
   const richRefAns = window.XmuMath ? window.XmuMath.renderMathInHtml(detail.referenceAnswerHtml || '') : (detail.referenceAnswerHtml || '');
   const teacherFiles = detail.attachments || [];
+  const answerFiles = detail.answerFiles || [];
   const myFiles = detail.mine || [];
   const actUrl = detail.url || t.url || '';
+  const archived = archivedHwRec(t.id);
 
   const hasImgs = /<img\b/i.test(richDesc);
   const previewableTeacher = teacherFiles.find((a) => a.canInlinePreview);
@@ -1356,7 +1379,24 @@ async function openHomework(id) {
     ${ribbon}
     ${problemSection}
     <div id="hwInlinePreviewSlot"></div>
-    ${richRefAns ? `<div class="section-title">参考答案</div><div class="rich-paper ${S.paperLightImg ? 'paper-light-img' : ''}">${richRefAns}</div>` : ''}
+    ${richRefAns ? `<div class="section-title">参考答案（平台文本）</div><div class="rich-paper ${S.paperLightImg ? 'paper-light-img' : ''}">${richRefAns}</div>` : ''}
+    ${answerFiles.length ? `<div class="section-title">匹配的作业参考答案 <span class="muted">${answerFiles.length} 份</span>
+        <span class="title-actions">
+          <button class="btn xs soft" data-act="dl-batch" data-refs="${esc(JSON.stringify(answerFiles.map((f) => ({ kind: 'file', id: f.id }))))}">↓ 全部下载答案</button>
+        </span>
+      </div>
+      <div class="file-list">${answerFiles.map((f) => {
+        const badge = extCategory(f.ext);
+        const key = f.key;
+        DLOPT.set(key, { id: f.id, forbidden: !f.allowDownload, url: f.url, title: f.name, dlAct: 'dl-file', retryAct: 'dl-file', label: '下载' });
+        return `<div class="file-row">
+          <div class="file-badge ${badge.cls}">${esc(badge.label)}</div>
+          <span class="file-name" title="${esc(f.name)}">${esc(f.name)}</span>
+          <span class="file-size">${esc(sizeText(f.size))}</span>
+          ${f.canInlinePreview ? `<button class="btn xs soft" data-act="preview-local-file" data-id="${esc(f.id)}">预览答案</button>` : ''}
+          <span class="dl-cell" data-dlcell="${esc(key)}">${dlCellHtml(key)}</span>
+        </div>`;
+      }).join('')}</div>` : ''}
     ${teacherFiles.length ? `<div class="section-title">教师题目附件 <span class="muted">${teacherFiles.length} 个</span>
         <span class="title-actions">
           <button class="btn xs soft" data-act="dl-batch" data-refs="${esc(JSON.stringify(teacherFiles.map((_, i) => ({ kind: 'teacher', id: t.id, idx: i }))))}">↓ 全部下载</button>
@@ -1377,7 +1417,9 @@ async function openHomework(id) {
     title: t.title,
     subHtml: `<span class="tag ${meta.tag}">${meta.label}</span><span>${esc(t.courseName || '')}</span>${t.moduleName ? `<span>· ${esc(t.moduleName)}</span>` : ''}`,
     body,
-    footer: `${actUrl ? `<button class="btn primary" data-act="open-url" data-url="${esc(actUrl)}" data-title="${esc(t.title)}">在平台打开 / 提交作业 ↗</button>` : ''}
+    footer: `<button class="btn soft" data-act="hw-dl-one" data-id="${esc(t.id)}">↓ 整理下载本题全套</button>
+      ${archived ? `<button class="btn ghost" data-act="open-path" data-path="${esc(archived.path || '')}">打开整理目录</button>` : ''}
+      ${actUrl ? `<button class="btn primary" data-act="open-url" data-url="${esc(actUrl)}" data-title="${esc(t.title)}">在平台打开 / 提交作业 ↗</button>` : ''}
       <button class="btn" data-act="close-sheet">关闭</button>`,
   });
 
@@ -1936,6 +1978,54 @@ async function handleAction(act, el, event) {
       const r = await window.xmu.exportHomework();
       if (r && r.ok) toast(`已导出 ${r.count} 项作业至 ${r.dir}`, 'ok');
       else toast((r && r.message) || '导出失败', 'err');
+      return;
+    }
+
+    case 'hw-dl-one': {
+      toast('正在整理下载该项作业及匹配答案…');
+      const r = await window.xmu.downloadHomeworkBundle([ds.id], { includeMine: true, includeAnswers: true, includeCourseAnswers: false });
+      if (r && r.ok) {
+        toast(r.message || '作业整理完成', 'ok');
+        await refresh();
+      } else {
+        toast((r && r.message) || '作业整理失败', 'err');
+      }
+      return;
+    }
+
+    case 'hw-dl-batch': {
+      let ids = [];
+      try { ids = JSON.parse(ds.ids || '[]'); } catch { return; }
+      if (!ids.length) return toast('没有可整理的作业', 'err');
+      toast(`开始整理下载 ${ids.length} 项作业与参考答案…`);
+      const r = await window.xmu.downloadHomeworkBundle(ids, { includeMine: true, includeAnswers: true, includeCourseAnswers: true });
+      if (r && r.ok) {
+        toast(r.message || '作业批量整理完成', 'ok');
+        await refresh();
+        if (r.dir) window.xmu.openPath(r.dir);
+      } else {
+        toast((r && r.message) || '批量整理失败', 'err');
+      }
+      return;
+    }
+
+    case 'hw-dl-answers': {
+      let courseIds = [];
+      try { courseIds = JSON.parse(ds.courses || '[]'); } catch {}
+      toast('正在整理下载作业参考答案…');
+      const r = await window.xmu.downloadHomeworkAnswers(courseIds);
+      if (r && r.ok) {
+        toast(r.message || '作业答案整理完成', 'ok');
+        await refresh();
+        if (r.dir) window.xmu.openPath(r.dir);
+      } else {
+        toast((r && r.message) || '没有可下载的作业答案', 'err');
+      }
+      return;
+    }
+
+    case 'open-path': {
+      await window.xmu.openPath(ds.path || '');
       return;
     }
 

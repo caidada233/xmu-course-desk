@@ -8,7 +8,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { app, shell } = require('electron');
+const { app, shell, net } = require('electron');
 const { Readable, Transform } = require('stream');
 const { pipeline } = require('stream/promises');
 
@@ -47,9 +47,78 @@ function mediaCacheDir() {
 }
 
 function subDirOf(kind, courseName) {
-  const bucket = kind === 'mine' ? '我的提交' : kind === 'teacher' ? '作业附件' : '课件';
+  const bucket = kind === 'mine' ? '我的提交' : kind === 'teacher' ? '作业附件' : kind === 'answer' ? '作业答案' : '课件';
   const course = safeName(courseName || '未分类课程');
   return path.join(rootDir(), bucket, course);
+}
+
+/* ---------------- 作业答案智能识别与匹配 ---------------- */
+const CN_NUM = { 零: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+
+function parseCnOrInt(s) {
+  if (!s) return null;
+  if (/^\d+$/.test(s)) return parseInt(s, 10);
+  if (s === '十') return 10;
+  const m = s.match(/^([一二三四五六七八九])?十([一二三四五六七八九])?$/);
+  if (m) return (m[1] ? CN_NUM[m[1]] : 1) * 10 + (m[2] ? CN_NUM[m[2]] : 0);
+  if (s.length === 1 && s in CN_NUM) return CN_NUM[s];
+  return null;
+}
+
+function isAnswerFile(f) {
+  if (!f || f.type === 'page' || !f.uploadId) return false;
+  const txt = `${f.title || ''} ${f.chapter || ''}`;
+  if (/(答案|解答|解析|标答|参考答|参考解|\banswers?\b|\bsolutions?\b)/i.test(txt)) return true;
+  if (/参考/.test(txt) && !/(参考书|参考文献|参考教材|参考资料|参考阅读)/.test(txt)) return true;
+  return false;
+}
+
+function extractOrdinals(text) {
+  const s = String(text || '');
+  const out = { times: new Set(), chapters: new Set() };
+  const add = (set, raw) => {
+    const n = parseCnOrInt(raw);
+    if (n != null && n > 0 && n < 200) set.add(n);
+  };
+  for (const m of s.matchAll(/第\s*(\d+|[一二两三四五六七八九十]+)\s*(?:次|周|讲|课|套|套题|次作业|次练习)/g)) add(out.times, m[1]);
+  for (const m of s.matchAll(/(?:作业|练习|习题|实验|测验|hw|homework|lab|ex)\s*[-_#]?\s*(\d+)/gi)) add(out.times, m[1]);
+  for (const m of s.matchAll(/第\s*(\d+|[一二两三四五六七八九十]+)\s*(?:章|单元|节)/g)) add(out.chapters, m[1]);
+  for (const m of s.matchAll(/(?:chap(?:ter)?|ch)\.?\s*0*(\d+)/gi)) add(out.chapters, m[1]);
+  return out;
+}
+
+function setsIntersect(a, b) {
+  for (const x of a) if (b.has(x)) return true;
+  return false;
+}
+
+function matchAnswerFilesForTodo(todo, allFiles) {
+  if (!todo) return [];
+  const cid = String(todo.courseId || '');
+  const candidates = (allFiles || []).filter((f) => String(f.courseId || '') === cid && isAnswerFile(f));
+  if (!candidates.length) return [];
+  const tOrd = extractOrdinals(`${todo.title || ''} ${todo.moduleName || ''}`);
+  const tMod = String(todo.moduleName || '').trim();
+  const matched = [];
+  for (const f of candidates) {
+    const fOrd = extractOrdinals(`${f.title || ''} ${f.chapter || ''} ${f.moduleName || ''}`);
+    // 1. 精确次序匹配（如 第17次作业 ↔ 第17次作业参考解答.pdf）
+    if (tOrd.times.size && fOrd.times.size) {
+      if (setsIntersect(tOrd.times, fOrd.times)) matched.push(f);
+      continue;
+    }
+    // 2. 章节精确匹配（当无冲突次序号时）
+    if (tOrd.chapters.size && fOrd.chapters.size && setsIntersect(tOrd.chapters, fOrd.chapters)) {
+      matched.push(f);
+      continue;
+    }
+    // 3. 同章节模块名匹配（且答案文件未标明其他次序号）
+    const fMod = String(f.moduleName || '').trim();
+    if (tMod && fMod && tMod === fMod && !fOrd.times.size) {
+      matched.push(f);
+    }
+  }
+  return matched;
 }
 
 function safeName(name, fallback = '文件') {
@@ -165,6 +234,82 @@ function resolve(ref) {
   };
 }
 
+/* ---------------- 底层请求（绕开 fetch 的响应头 ByteString 校验） ---------------- */
+/**
+ * 平台文件存储会在 Content-Disposition 里直接返回未编码的中文文件名，
+ * session.fetch() 把响应头转为 WHATWG Headers 时会抛
+ * "Cannot convert argument to a ByteString"，且该异常发生在事件回调里无法 try/catch。
+ * 这里改用 net.request 直接读取原始响应头与响应流。
+ */
+function rawRequest(url, { headers = {}, signal, method = 'GET' } = {}) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let resRef = null;
+    let req;
+    try {
+      req = net.request({ method, url, session: auth.getSession(), useSessionCookies: true, redirect: 'follow' });
+    } catch (e) {
+      reject(e);
+      return;
+    }
+    for (const [k, v] of Object.entries(headers || {})) {
+      try {
+        req.setHeader(k, String(v));
+      } catch {}
+    }
+    const abortErr = () => {
+      const e = new Error('aborted');
+      e.name = 'AbortError';
+      return e;
+    };
+    const onAbort = () => {
+      try {
+        req.abort();
+      } catch {}
+      if (resRef) {
+        try {
+          resRef.destroy(abortErr());
+        } catch {}
+      }
+      if (!settled) {
+        settled = true;
+        reject(abortErr());
+      }
+    };
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    req.on('response', (res) => {
+      resRef = res;
+      const h = {};
+      for (const [k, v] of Object.entries(res.headers || {})) {
+        h[String(k).toLowerCase()] = Array.isArray(v) ? v.join(', ') : String(v);
+      }
+      if (!settled) {
+        settled = true;
+        resolve({ status: res.statusCode, ok: res.statusCode >= 200 && res.statusCode < 300, headers: h, stream: res });
+      }
+    });
+    req.on('error', (e) => {
+      if (!settled) {
+        settled = true;
+        reject(e);
+      }
+    });
+    req.end();
+  });
+}
+
+async function readAll(stream) {
+  const chunks = [];
+  for await (const c of stream) chunks.push(Buffer.from(c));
+  return Buffer.concat(chunks);
+}
+
 /* ---------------- 单个文件流式下载 ---------------- */
 function toReadable(body) {
   if (!body) return Readable.from([]);
@@ -217,9 +362,19 @@ async function fetchBlob(item, ctrl, onBytes) {
     idle = null;
   };
 
-  const dir = subDirOf(item.kind, item.courseName);
+  const dir = item.customDir || subDirOf(item.kind, item.courseName);
   const known = readManifest()[item.key];
   if (known && known.path && fs.existsSync(known.path) && (!item.size || Number(known.bytes) === Number(item.size))) {
+    if (item.customDir && path.resolve(path.dirname(known.path)) !== path.resolve(dir)) {
+      const destCopy = targetPath(dir, safeName(item.name, `${item.uploadId}`), item.size);
+      if (!destCopy.exists) {
+        try {
+          fs.copyFileSync(known.path, destCopy.path);
+        } catch {}
+      }
+      onBytes({ received: Number(known.bytes) || 0, total: Number(known.bytes) || 0, speed: 0, path: destCopy.path, skipped: true });
+      return { path: destCopy.path, bytes: Number(known.bytes) || 0, skipped: true };
+    }
     onBytes({ received: Number(known.bytes) || 0, total: Number(known.bytes) || 0, speed: 0, path: known.path, skipped: true });
     return { path: known.path, bytes: Number(known.bytes) || 0, skipped: true };
   }
@@ -229,9 +384,12 @@ async function fetchBlob(item, ctrl, onBytes) {
     return { path: dest.path, bytes: Number(item.size) || 0, skipped: true };
   }
 
-  const res = await headGuard(ses.fetch(url, { redirect: 'follow', headers, signal }), HEAD_MS, ctrl);
+  const res = await headGuard(rawRequest(url, { headers, signal }), HEAD_MS, ctrl);
 
   if (res.status === 401 || (res.status >= 300 && res.status < 400)) {
+    try {
+      res.stream.resume();
+    } catch {}
     const e = new Error('登录态已失效');
     e.code = 'login';
     throw e;
@@ -240,7 +398,7 @@ async function fetchBlob(item, ctrl, onBytes) {
     let msg = '';
     arm(HEAD_MS);
     try {
-      msg = String(JSON.parse(await res.text()).message || '');
+      msg = String(JSON.parse((await readAll(res.stream)).toString('utf8')).message || '');
     } catch {}
     disarm();
     const e = new Error(res.status === 403 ? '老师未开放该文件下载（可点在线预览）' : msg || `下载失败（HTTP ${res.status}）`);
@@ -249,14 +407,17 @@ async function fetchBlob(item, ctrl, onBytes) {
     throw e;
   }
 
-  const ct = String(res.headers.get('content-type') || '');
+  const ct = String(res.headers['content-type'] || '');
   if (/text\/html/i.test(ct) && item.ext !== 'html') {
+    try {
+      res.stream.resume();
+    } catch {}
     const e = new Error('登录会话已过期，返回了登录页');
     e.code = 'login';
     throw e;
   }
 
-  const total = Number(res.headers.get('content-length')) || Number(item.size) || 0;
+  const total = Number(res.headers['content-length']) || Number(item.size) || 0;
   const tmp = `${dest.path}.${process.pid}.part`;
   let received = 0;
   let winBytes = 0;
@@ -282,7 +443,7 @@ async function fetchBlob(item, ctrl, onBytes) {
 
   try {
     arm(IDLE_MS);
-    await pipeline(toReadable(res.body), counter, fs.createWriteStream(tmp));
+    await pipeline(res.stream, counter, fs.createWriteStream(tmp));
     fs.renameSync(tmp, dest.path);
     return { path: dest.path, bytes: received, total };
   } catch (e) {
@@ -738,6 +899,24 @@ async function homeworkDetail(todoId) {
       };
     }),
     submissionComment: sanitizeRichHtml(latest.commentText || ''),
+    answerFiles: matchAnswerFilesForTodo(t, d.files || []).map((f) => {
+      const key = `file:${f.id}`;
+      const local = publicManifest()[key];
+      const ext = String(f.type || '').toLowerCase();
+      return {
+        id: f.id,
+        uploadId: f.uploadId,
+        key,
+        name: f.title,
+        size: f.sizeBytes || 0,
+        ext,
+        chapter: f.moduleName || f.chapter || '',
+        allowDownload: f.allowDownload !== false,
+        canInlinePreview: /^(pdf|png|jpe?g|gif|webp|svg|txt)$/i.test(ext) && f.allowDownload !== false,
+        url: f.url || '',
+        localPath: local ? local.path : '',
+      };
+    }),
   };
 }
 
@@ -791,18 +970,27 @@ async function handleMediaProtocol(reqUrl) {
   }
 
   const fetchOnce = async () => {
-    const ses = auth.getSession();
-    return ses.fetch(remoteUrl, {
-      redirect: 'follow',
-      headers: {
-        Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
-        Referer: `${LNT}/user/index`,
-      },
-    });
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 30000);
+    try {
+      const r = await rawRequest(remoteUrl, {
+        signal: ctrl.signal,
+        headers: {
+          Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+          Referer: `${LNT}/user/index`,
+        },
+      });
+      const buf = await readAll(r.stream);
+      return { status: r.status, ok: r.ok, headers: r.headers, buf };
+    } catch {
+      return { status: 599, ok: false, headers: {}, buf: Buffer.alloc(0) };
+    } finally {
+      clearTimeout(timer);
+    }
   };
 
   let res = await fetchOnce();
-  const ct0 = String(res.headers.get('content-type') || '');
+  const ct0 = String(res.headers['content-type'] || '');
   if (res.status === 401 || res.status === 403 || /text\/html/i.test(ct0)) {
     // 会话过期时自动触发一次静默续期再重试
     const prof = await fetchProfile({ timeout: 4000 });
@@ -812,12 +1000,12 @@ async function handleMediaProtocol(reqUrl) {
     }
   }
 
-  const ct = String(res.headers.get('content-type') || 'application/octet-stream');
+  const ct = String(res.headers['content-type'] || 'application/octet-stream');
   if (!res.ok || /text\/html/i.test(ct)) {
     return new Response('Unauthorized media', { status: 401 });
   }
 
-  const buf = Buffer.from(await res.arrayBuffer());
+  const buf = res.buf;
   if (buf.length > 0 && buf.length < 25 * 1024 * 1024) {
     try {
       fs.writeFileSync(binFile, buf);
@@ -828,6 +1016,462 @@ async function handleMediaProtocol(reqUrl) {
     status: 200,
     headers: { 'Content-Type': ct, 'Cache-Control': 'public, max-age=86400' },
   });
+}
+
+/* ---------------- 作业与答案一键整理下载 ---------------- */
+function hwArchiveDir(courseName, hwTitle) {
+  return path.join(rootDir(), '作业整理', safeName(courseName || '未分类课程'), safeName(hwTitle || '未命名作业'));
+}
+
+function courseAnswerArchiveDir(courseName) {
+  return path.join(rootDir(), '作业整理', safeName(courseName || '未分类课程'), '课程参考答案汇总');
+}
+
+async function fetchMediaBytes(remoteUrl) {
+  const hash = crypto.createHash('sha1').update(remoteUrl).digest('hex');
+  const dir = mediaCacheDir();
+  const binFile = path.join(dir, `${hash}.bin`);
+  const metaFile = path.join(dir, `${hash}.json`);
+  if (fs.existsSync(binFile) && fs.existsSync(metaFile)) {
+    try {
+      const meta = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
+      return { buf: fs.readFileSync(binFile), ct: meta.ct || 'image/png' };
+    } catch {}
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 25000);
+  try {
+    const r = await rawRequest(remoteUrl, {
+      signal: ctrl.signal,
+      headers: {
+        Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+        Referer: `${LNT}/user/index`,
+      },
+    });
+    const buf = await readAll(r.stream);
+    const ct = String(r.headers['content-type'] || 'image/png');
+    if (r.ok && !/text\/html/i.test(ct) && buf.length > 0 && buf.length < 25 * 1024 * 1024) {
+      try {
+        fs.writeFileSync(binFile, buf);
+        fs.writeFileSync(metaFile, JSON.stringify({ url: remoteUrl, ct, size: buf.length, at: Date.now() }), 'utf8');
+      } catch {}
+      return { buf, ct };
+    }
+  } catch {}
+  finally {
+    clearTimeout(timer);
+  }
+  return null;
+}
+
+function extFromContentType(ct) {
+  const s = String(ct || '').toLowerCase();
+  if (s.includes('jpeg') || s.includes('jpg')) return 'jpg';
+  if (s.includes('webp')) return 'webp';
+  if (s.includes('gif')) return 'gif';
+  if (s.includes('svg')) return 'svg';
+  return 'png';
+}
+
+async function localizeHtmlImages(html, assetsDir) {
+  if (!html || !/<img\b/i.test(html)) return html || '';
+  const urls = new Set();
+  const re = /<img\b[^>]*\bsrc="([^"]+)"/gi;
+  let m;
+  while ((m = re.exec(html))) urls.add(m[1]);
+  if (!urls.size) return html;
+
+  fs.mkdirSync(assetsDir, { recursive: true });
+  const map = new Map();
+  let idx = 0;
+  for (const src of urls) {
+    if (/^data:image\//i.test(src)) continue;
+    let remote = src;
+    if (src.startsWith('xmu-media://')) {
+      const u = new URL(src);
+      const host = u.hostname === 'course' ? 'https://course.xmu.edu.cn' : LNT;
+      remote = `${host}${u.pathname}${u.search}`;
+    }
+    if (!/^https?:\/\//i.test(remote)) continue;
+    const got = await fetchMediaBytes(remote);
+    if (got && got.buf && got.buf.length) {
+      idx += 1;
+      const fname = `img-${String(idx).padStart(2, '0')}.${extFromContentType(got.ct)}`;
+      fs.writeFileSync(path.join(assetsDir, fname), got.buf);
+      map.set(src, `./assets/${fname}`);
+    }
+  }
+  let out = html;
+  for (const [orig, rel] of map.entries()) {
+    out = out.split(`src="${orig}"`).join(`src="${rel}"`);
+  }
+  return out;
+}
+
+function escHtml(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function fmtDateCN(ms) {
+  return ms ? new Date(ms).toLocaleString('zh-CN', { hour12: false }) : '—';
+}
+
+function buildOfflineHomeworkHtml({ todo, detail, descHtml, refAnsHtml, subCommentHtml, savedTeacher, savedAnswers, savedMine }) {
+  const sub = todo.submission || {};
+  const latest = sub.latest || {};
+  const listHtml = (arr, subFolder) =>
+    arr.length
+      ? `<ul>${arr.map((f) => `<li><a href="./${encodeURIComponent(subFolder)}/${encodeURIComponent(path.basename(f))}">${escHtml(path.basename(f))}</a></li>`).join('')}</ul>`
+      : '<p class="muted">无</p>';
+
+  return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${escHtml(todo.title || '作业详情')} · ${escHtml(todo.courseName || '')}</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif; max-width: 920px; margin: 28px auto; padding: 0 20px 48px; color: #1e293b; background: #f8fafc; line-height: 1.7; }
+    .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 22px 26px; margin-bottom: 18px; box-shadow: 0 1px 2px rgba(15,23,42,.04); }
+    h1 { margin: 0 0 8px; font-size: 22px; color: #0f172a; }
+    h2 { margin: 0 0 12px; font-size: 16px; color: #0f172a; border-left: 4px solid #2563eb; padding-left: 10px; }
+    .meta { display: flex; flex-wrap: wrap; gap: 14px; font-size: 13px; color: #475569; margin-top: 8px; }
+    .meta b { color: #0f172a; }
+    .paper img { max-width: 100%; height: auto; border-radius: 6px; border: 1px solid #e2e8f0; background: #fff; padding: 4px; margin: 6px 0; }
+    .paper table { border-collapse: collapse; margin: 10px 0; }
+    .paper td, .paper th { border: 1px solid #cbd5e1; padding: 6px 10px; }
+    .score { background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46; padding: 12px 16px; border-radius: 8px; margin-bottom: 14px; }
+    .muted { color: #64748b; font-size: 13px; }
+    a { color: #2563eb; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    ul { margin: 6px 0; padding-left: 20px; }
+    li { margin: 4px 0; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>${escHtml(todo.title || '未命名作业')}</h1>
+    <div class="meta">
+      <span>课程：<b>${escHtml(todo.courseName || '—')}</b></span>
+      ${todo.moduleName ? `<span>章节：<b>${escHtml(todo.moduleName)}</b></span>` : ''}
+      <span>截止：<b>${escHtml(fmtDateCN(todo.dueAt))}</b></span>
+      <span>提交：<b>${sub.count ? `已交 ${sub.count} 次（${fmtDateCN(latest.submittedAt)}）` : '未提交'}</b></span>
+      ${latest.score != null ? `<span>得分：<b>${escHtml(latest.score)} 分</b></span>` : ''}
+    </div>
+  </div>
+  ${latest.score != null || latest.comment ? `<div class="score"><strong>教师批阅：</strong>${latest.score != null ? `得分 ${escHtml(latest.score)} 分` : ''}${latest.comment ? ` · 评语：${escHtml(latest.comment)}` : ''}</div>` : ''}
+  <div class="card">
+    <h2>一、作业原题与说明</h2>
+    <div class="paper">${descHtml || '<p class="muted">老师未填写文字题干，请查看下方题目附件。</p>'}</div>
+  </div>
+  <div class="card">
+    <h2>二、题目附件</h2>
+    ${listHtml(savedTeacher, '题目附件')}
+  </div>
+  <div class="card">
+    <h2>三、作业参考答案</h2>
+    ${refAnsHtml ? `<div class="paper" style="margin-bottom:12px">${refAnsHtml}</div>` : ''}
+    ${listHtml(savedAnswers, '作业答案')}
+  </div>
+  <div class="card">
+    <h2>四、我的提交</h2>
+    ${subCommentHtml ? `<div class="paper" style="margin-bottom:10px">${subCommentHtml}</div>` : ''}
+    ${listHtml(savedMine, '我的提交')}
+  </div>
+</body>
+</html>`;
+}
+
+/**
+ * 将单个文件按目标目录下载（若本地 manifest 已有相同大小文件则直接复用复制，避免重复下载）
+ */
+async function downloadResolvedToDir(ref, customDir) {
+  const item = resolve(ref);
+  if (!item) return { ok: false, skipped: true };
+  if (!item.allowDownload) return { ok: false, forbidden: true, name: item.name };
+  item.customDir = customDir;
+  const r = await runOne(item);
+  if (r && r.ok) return { ok: true, path: r.path, skipped: !!r.skipped };
+  return { ok: false, code: r && r.code, message: r && r.message };
+}
+
+/**
+ * 一键整理下载作业全套资料（原题离线HTML + 题图 + 题目附件 + 匹配到的作业答案 + 我的提交）
+ * @param {string[]} todoIds
+ * @param {{ includeMine?: boolean, includeAnswers?: boolean, includeCourseAnswers?: boolean }} opts
+ */
+async function downloadHomeworkBundle(todoIds, opts = {}) {
+  const ids = Array.isArray(todoIds) ? todoIds.map(String) : [String(todoIds)];
+  const includeMine = opts.includeMine !== false;
+  const includeAnswers = opts.includeAnswers !== false;
+  const includeCourseAnswers = !!opts.includeCourseAnswers;
+
+  const d = store.getData();
+  const todos = ids
+    .map((id) => (d.todos || []).find((x) => String(x.id) === id))
+    .filter(Boolean);
+
+  if (!todos.length) return { ok: false, message: '没有找到可整理的作业，请先同步一次' };
+
+  const batchId = `hw${++batchSeq}`;
+  const job = { batchId, items: [], total: todos.length, done: 0, failed: 0, skippedForbidden: 0, canceled: false };
+  batches.set(batchId, job);
+
+  emit({
+    state: 'batch',
+    batchId,
+    total: todos.length,
+    skippedForbidden: 0,
+    skippedExisting: 0,
+    items: todos.map((t) => ({ key: `hw:${t.id}`, name: t.title, courseName: t.courseName, size: 0 })),
+    message: `开始整理下载 ${todos.length} 项作业及答案…`,
+  });
+
+  let savedFiles = 0;
+  let savedAnswersCount = 0;
+  let skippedForbidden = 0;
+  let lastDir = '';
+  const touchedCourseIds = new Set();
+  const matchedAnswerIds = new Set();
+
+  for (const t of todos) {
+    if (job.canceled) break;
+    touchedCourseIds.add(String(t.courseId || ''));
+    try {
+      const detail = await homeworkDetail(t.id);
+      if (!detail) continue;
+      const baseDir = hwArchiveDir(t.courseName, t.title);
+      fs.mkdirSync(baseDir, { recursive: true });
+      lastDir = baseDir;
+
+      const assetsDir = path.join(baseDir, 'assets');
+      const descHtml = await localizeHtmlImages(detail.descriptionHtml || '', assetsDir);
+      const refAnsHtml = includeAnswers ? await localizeHtmlImages(detail.referenceAnswerHtml || '', assetsDir) : '';
+      const subCommentHtml = includeMine ? await localizeHtmlImages(detail.submissionComment || '', assetsDir) : '';
+
+      const savedTeacher = [];
+      for (const a of detail.attachments || []) {
+        if (job.canceled) break;
+        const r = await downloadResolvedToDir({ kind: 'teacher', id: t.id, idx: a.idx }, path.join(baseDir, '题目附件'));
+        if (r.ok && r.path) {
+          savedTeacher.push(r.path);
+          savedFiles += 1;
+        } else if (r.forbidden) {
+          skippedForbidden += 1;
+        }
+      }
+
+      const savedAnswers = [];
+      if (includeAnswers) {
+        for (const af of detail.answerFiles || []) {
+          if (job.canceled) break;
+          matchedAnswerIds.add(String(af.id));
+          const r = await downloadResolvedToDir({ kind: 'file', id: af.id }, path.join(baseDir, '作业答案'));
+          if (r.ok && r.path) {
+            savedAnswers.push(r.path);
+            savedFiles += 1;
+            savedAnswersCount += 1;
+          } else if (r.forbidden) {
+            skippedForbidden += 1;
+          }
+        }
+        if (refAnsHtml) {
+          const ansDir = path.join(baseDir, '作业答案');
+          fs.mkdirSync(ansDir, { recursive: true });
+          fs.writeFileSync(
+            path.join(ansDir, '参考答案.html'),
+            `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><title>${escHtml(t.title)} - 参考答案</title><style>body{font-family:-apple-system,"Microsoft YaHei",sans-serif;max-width:860px;margin:24px auto;padding:0 18px;line-height:1.7;}img{max-width:100%;height:auto;}</style></head><body><h2>${escHtml(t.title)} · 参考答案</h2>${refAnsHtml.replace(/\.\/assets\//g, '../assets/')}</body></html>`,
+            'utf8'
+          );
+          savedAnswersCount += 1;
+        }
+      }
+
+      const savedMine = [];
+      if (includeMine) {
+        for (const m of detail.mine || []) {
+          if (job.canceled) break;
+          if (!m.id) continue;
+          const r = await downloadResolvedToDir({ kind: 'mine', id: t.id, idx: m.idx }, path.join(baseDir, '我的提交'));
+          if (r.ok && r.path) {
+            savedMine.push(r.path);
+            savedFiles += 1;
+          } else if (r.forbidden) {
+            skippedForbidden += 1;
+          }
+        }
+      }
+
+      const offlineHtml = buildOfflineHomeworkHtml({
+        todo: t,
+        detail,
+        descHtml,
+        refAnsHtml,
+        subCommentHtml,
+        savedTeacher,
+        savedAnswers,
+        savedMine,
+      });
+      fs.writeFileSync(path.join(baseDir, '00-原题与说明.html'), offlineHtml, 'utf8');
+
+      record(`hw:${t.id}`, {
+        name: t.title,
+        courseName: t.courseName,
+        path: baseDir,
+        bytes: 0,
+        at: Date.now(),
+      });
+      job.done += 1;
+    } catch {
+      job.failed += 1;
+    }
+  }
+
+  // 可选：同步打包同一课程下未能归入单个作业的通用参考答案文件（如 选填第一章（答案）.pdf）
+  if (includeCourseAnswers && !job.canceled) {
+    const extraAnswers = (d.files || []).filter(
+      (f) => touchedCourseIds.has(String(f.courseId || '')) && isAnswerFile(f) && !matchedAnswerIds.has(String(f.id))
+    );
+    for (const af of extraAnswers) {
+      if (job.canceled) break;
+      const r = await downloadResolvedToDir({ kind: 'file', id: af.id }, courseAnswerArchiveDir(af.courseName));
+      if (r.ok && r.path) {
+        savedFiles += 1;
+        savedAnswersCount += 1;
+      } else if (r.forbidden) {
+        skippedForbidden += 1;
+      }
+    }
+  }
+
+  batches.delete(batchId);
+  const summary = `已整理 ${job.done} 项作业（共归档 ${savedFiles} 个文件${savedAnswersCount ? `，含 ${savedAnswersCount} 份答案` : ''}${skippedForbidden ? `，跳过 ${skippedForbidden} 个仅预览文件` : ''}）`;
+  emit({
+    state: 'batchEnd',
+    batchId,
+    total: todos.length,
+    done: job.done,
+    failed: job.failed,
+    skipped: 0,
+    skippedForbidden,
+    failedList: [...failedItems.values()].slice(-20),
+    message: summary,
+  });
+
+  const targetOpenDir = todos.length === 1 && lastDir
+    ? lastDir
+    : touchedCourseIds.size === 1 && lastDir
+      ? path.dirname(lastDir)
+      : path.join(rootDir(), '作业整理');
+
+  return {
+    ok: true,
+    done: job.done,
+    failed: job.failed,
+    savedFiles,
+    savedAnswersCount,
+    skippedForbidden,
+    dir: targetOpenDir,
+    message: summary,
+  };
+}
+
+/**
+ * 仅一键下载指定课程（或全部课程）的作业参考答案并按课程归档到「作业整理\<课程名>\课程参考答案汇总」
+ */
+async function downloadHomeworkAnswers(courseIds = []) {
+  const d = store.getData();
+  const filterSet = Array.isArray(courseIds) && courseIds.length ? new Set(courseIds.map(String)) : null;
+
+  const ansFiles = (d.files || []).filter((f) => isAnswerFile(f) && (!filterSet || filterSet.has(String(f.courseId || ''))));
+  const refTodos = (d.todos || []).filter((t) => {
+    if (filterSet && !filterSet.has(String(t.courseId || ''))) return false;
+    const raw = t.raw || {};
+    const rd = raw.data || {};
+    const canShow = !!(t.done || (((t.submission || {}).count) > 0));
+    return canShow && !!String(rd.reference_answer || '').trim();
+  });
+
+  const total = ansFiles.length + refTodos.length;
+  if (!total) {
+    return { ok: false, message: '当前筛选范围内暂未发现已发布的作业参考答案文件' };
+  }
+
+  const batchId = `ans${++batchSeq}`;
+  const job = { batchId, items: [], total, done: 0, failed: 0, skippedForbidden: 0, canceled: false };
+  batches.set(batchId, job);
+  emit({
+    state: 'batch',
+    batchId,
+    total,
+    skippedForbidden: 0,
+    skippedExisting: 0,
+    items: ansFiles.map((f) => ({ key: `file:${f.id}`, name: f.title, courseName: f.courseName, size: f.sizeBytes || 0 })),
+    message: `开始整理下载 ${total} 份作业参考答案…`,
+  });
+
+  let skippedForbidden = 0;
+  let lastCourseDir = '';
+  for (const af of ansFiles) {
+    if (job.canceled) break;
+    const destDir = courseAnswerArchiveDir(af.courseName);
+    lastCourseDir = destDir;
+    const r = await downloadResolvedToDir({ kind: 'file', id: af.id }, destDir);
+    if (r.ok) job.done += 1;
+    else if (r.forbidden) skippedForbidden += 1;
+    else job.failed += 1;
+  }
+
+  for (const t of refTodos) {
+    if (job.canceled) break;
+    try {
+      const detail = await homeworkDetail(t.id);
+      if (detail && detail.referenceAnswerHtml) {
+        const destDir = courseAnswerArchiveDir(t.courseName);
+        fs.mkdirSync(destDir, { recursive: true });
+        lastCourseDir = destDir;
+        const localized = await localizeHtmlImages(detail.referenceAnswerHtml, path.join(destDir, 'assets'));
+        fs.writeFileSync(
+          path.join(destDir, `${safeName(t.title)}-参考答案.html`),
+          `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><title>${escHtml(t.title)} - 参考答案</title><style>body{font-family:-apple-system,"Microsoft YaHei",sans-serif;max-width:860px;margin:24px auto;padding:0 18px;line-height:1.7;}img{max-width:100%;height:auto;}</style></head><body><h2>${escHtml(t.courseName || '')} · ${escHtml(t.title)} · 参考答案</h2>${localized}</body></html>`,
+          'utf8'
+        );
+        job.done += 1;
+      }
+    } catch {
+      job.failed += 1;
+    }
+  }
+
+  batches.delete(batchId);
+  const summary = `已整理下载 ${job.done} 份作业答案${skippedForbidden ? `（跳过 ${skippedForbidden} 份仅在线预览答案）` : ''}`;
+  emit({
+    state: 'batchEnd',
+    batchId,
+    total,
+    done: job.done,
+    failed: job.failed,
+    skipped: 0,
+    skippedForbidden,
+    failedList: [...failedItems.values()].slice(-20),
+    message: summary,
+  });
+
+  return {
+    ok: job.done > 0,
+    done: job.done,
+    failed: job.failed,
+    skippedForbidden,
+    dir: filterSet && filterSet.size === 1 && lastCourseDir ? lastCourseDir : path.join(rootDir(), '作业整理'),
+    message: summary,
+  };
+}
+
+function openPathDirect(targetPath) {
+  const dir = targetPath && fs.existsSync(targetPath) ? targetPath : path.join(rootDir(), '作业整理');
+  fs.mkdirSync(dir, { recursive: true });
+  shell.openPath(dir);
+  return { ok: true, dir };
 }
 
 function openFile(key) {
@@ -861,6 +1505,11 @@ module.exports = {
   getQueueState,
   cancel,
   homeworkDetail,
+  downloadHomeworkBundle,
+  downloadHomeworkAnswers,
+  matchAnswerFilesForTodo,
+  isAnswerFile,
+  openPathDirect,
   ensureLocalForPreview,
   handleMediaProtocol,
   sanitizeRichHtml,

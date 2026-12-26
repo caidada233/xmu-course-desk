@@ -19,6 +19,14 @@ protocol.registerSchemesAsPrivileged([
 const { dataDir, files } = require('../shared/paths');
 app.setPath('userData', dataDir());
 
+// 兜底：任何未捕获的主进程异常只记日志，不再弹出崩溃对话框打断用户
+process.on('uncaughtException', (err) => {
+  console.error('[main] uncaughtException:', err && err.stack ? err.stack : err);
+});
+process.on('unhandledRejection', (reason) => {
+  console.error('[main] unhandledRejection:', reason);
+});
+
 const store = require('./store');
 const auth = require('./auth');
 const syncService = require('./sync');
@@ -315,6 +323,30 @@ function setupIpc() {
       return { ok: false, message: String(e.message || e) };
     }
   });
+
+  // 一键整理下载单条/批量作业全套（原题HTML+题图+附件+答案+我的提交）
+  ipcMain.handle('homework:downloadBundle', async (_e, todoIds, opts) => {
+    try {
+      const r = await downloader.downloadHomeworkBundle(todoIds, opts || {});
+      pushState();
+      return r;
+    } catch (e) {
+      return { ok: false, message: String(e.message || e) };
+    }
+  });
+
+  // 仅一键整理下载作业参考答案
+  ipcMain.handle('homework:downloadAnswers', async (_e, courseIds) => {
+    try {
+      const r = await downloader.downloadHomeworkAnswers(courseIds || []);
+      pushState();
+      return r;
+    } catch (e) {
+      return { ok: false, message: String(e.message || e) };
+    }
+  });
+
+  ipcMain.handle('file:openPath', async (_e, targetPath) => downloader.openPathDirect(targetPath));
 
   ipcMain.handle('sync:now', async (_e, opts) => {
     resetSyncBackoff();
